@@ -132,11 +132,12 @@ def envoyer(texte):
     print("---- message ----\n" + texte)
     if not (jeton and chat):
         print("(TELEGRAM_TOKEN / TELEGRAM_CHAT_ID absents : message non envoyé)")
-        return
+        return False
     donnees = urllib.parse.urlencode({"chat_id": chat, "text": texte}).encode()
     with urllib.request.urlopen(f"https://api.telegram.org/bot{jeton}/sendMessage", donnees, timeout=30) as r:
         if r.status != 200:
             raise RuntimeError(f"Telegram a répondu {r.status}")
+    return True
 
 
 def lire_etat():
@@ -187,8 +188,7 @@ def main():
     if a.resume:
         envoyer("📊 État actuel\n" + resume)
     for cle, texte in evenements:
-        if cle not in etat["envoyes"]:
-            envoyer(texte)
+        if cle not in etat["envoyes"] and envoyer(texte):     # mémorisé seulement s'il est parti
             etat["envoyes"].append(cle)
     ecrire_etat(etat)
 
