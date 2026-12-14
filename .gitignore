@@ -1,0 +1,12 @@
+# Dépôt public : on n'envoie QUE le serveur d'alertes et le paquet fibo.
+# Tout le reste (docs, cours, MQL5, données, réglages) reste sur le PC.
+/*
+!/.gitignore
+!/README.md
+!/.github/
+!/serveur/
+!/python/
+/python/*
+!/python/fibo/
+__pycache__/
+*.pyc

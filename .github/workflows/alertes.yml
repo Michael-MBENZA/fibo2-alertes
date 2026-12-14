@@ -1,0 +1,47 @@
+# Alertes FIBO2.0 (Step Index) sur Telegram, toutes les 5 minutes (au mieux).
+# Ne passe aucun ordre : lit les prix publics de Deriv et envoie des messages.
+name: alertes
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"       # minimum permis par GitHub ; il peut retarder ou sauter des passages
+  workflow_dispatch:             # bouton « Run workflow » pour un essai
+    inputs:
+      resume:
+        description: "Envoyer aussi l'état actuel sur Telegram"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write                # pour enregistrer serveur/etat.json (messages déjà envoyés)
+
+concurrency:
+  group: alertes
+  cancel-in-progress: false
+
+jobs:
+  surveiller:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: serveur/requirements.txt
+      - run: pip install -r serveur/requirements.txt
+      - name: Surveiller
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python serveur/surveiller.py ${{ github.event.inputs.resume == 'true' && '--resume' || '' }}
+      - name: Garder en mémoire les messages envoyés
+        run: |
+          if [ -n "$(git status --porcelain serveur/etat.json)" ]; then
+            git config user.name "alertes-fibo2"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add serveur/etat.json
+            git commit -m "etat des alertes"
+            git push
+          fi
