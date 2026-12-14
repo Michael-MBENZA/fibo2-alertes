@@ -48,6 +48,10 @@ FRAICHEUR_SIGNAL = pd.Timedelta(hours=2)   # un signal plus vieux n'est plus ann
 NOM_ACTIF = "Step Index"
 
 
+DECALAGE = pd.Timedelta(hours=float(os.environ.get("DECALAGE_HEURE", "1")))   # heure du téléphone = UTC + 1
+SEUIL_BE = 3.0             # break-even : +30 points du Step Index (1 point = 0,1)
+
+
 def chiffre(x):
     return f"{x:.1f}"
 
@@ -56,16 +60,49 @@ def nom_ga(ga):
     return "GA" + "+".join(str(n) for n in ga.numeros)
 
 
+def nom_signal(type_signal, s):
+    """Les figures sont écrites pour l'achat : en vente, on les nomme à l'envers."""
+    if s == 1:
+        return type_signal
+    return {"double creux": "double sommet", "épaule-tête-épaule inversée": "épaule-tête-épaule"}.get(
+        type_signal, type_signal)
+
+
+def heure(t):
+    """Heure du téléphone, et heure UTC (celle des graphiques MT5 Deriv)."""
+    return f"{t + DECALAGE:%H:%M} (MT5 : {t:%H:%M})"
+
+
+def bloc_gestion(s, entree, stop, objectif, obstacle, n618):
+    """Les étapes de la gestion du cours, avec les prix."""
+    be = entree + s * SEUIL_BE
+    lignes = [f"• à <b>{chiffre(be)}</b> (+30 points) : stop au prix d'entrée {chiffre(entree)}, fermer 25 %"]
+    if obstacle is not None:
+        lignes.append(f"• à <b>{chiffre(obstacle)}</b> (obstacle) : fermer 25 %")
+        lignes.append(f"• à <b>{chiffre(objectif)}</b> (objectif) : fermer 25 %")
+    else:
+        lignes.append(f"• à <b>{chiffre(objectif)}</b> (objectif) : fermer 50 %")
+    lignes.append("• les 25 % restants courent, stop au prix d'entrée")
+    cote = "sous" if s == 1 else "au-dessus de"
+    lignes.append(f"• avant le break-even : si une bougie M15 clôture {cote} {chiffre(n618)} (0,618 de la GA), "
+                  "tout fermer")
+    return "\n".join(lignes)
+
+
 # ---------------------------------------------------------------- analyse
 def analyser(h4, d1, m15, m15_en_cours, maintenant):
-    """Renvoie (résumé texte, liste d'événements (clé, message))."""
+    """Renvoie (message « état actuel », liste d'événements (clé, message))."""
     zz_h4 = zigzag(h4, K_PAR_UNITE["H4"])
     tendance = tendance_par_bougie(len(h4), zz_h4, N_TENDANCE).iloc[-1]
     prix = float((m15_en_cours if len(m15_en_cours) else m15)["cloture"].iloc[-1])
-    entete = f"FIBO2.0 {NOM_ACTIF} H4 | tendance {tendance} | prix {chiffre(prix)}"
+    fleche = {HAUSSE: "HAUSSE ↗️", BAISSE: "BAISSE ↘️"}.get(tendance, "RANGE ↔️ (pas de tendance)")
+    entete = (f"📊 <b>{NOM_ACTIF} — état à {heure(maintenant)}</b>\n"
+              f"Prix : <b>{chiffre(prix)}</b>\nTendance H4 : <b>{fleche}</b>")
     if tendance not in (HAUSSE, BAISSE):
-        return entete + "\nPas de zone : attendre une tendance.", []
+        return entete + "\n\n➡️ <b>Rien à faire.</b> Pas de tendance claire : attendre.", []
     s = 1 if tendance == HAUSSE else -1
+    sens_txt = "ACHAT" if s == 1 else "VENTE"
+    sens_de = "D'ACHAT" if s == 1 else "DE VENTE"
 
     liste = scenarios(zz_h4)
     suivis = suivre_tous(liste, h4)
@@ -73,10 +110,11 @@ def analyser(h4, d1, m15, m15_en_cours, maintenant):
                 if sc.sens == s and not sv.empty and sv["fin"].iloc[-1] == FIN_DONNEES
                 and not pd.isna(sv["ga_active"].iloc[-1])]
     if not en_cours:
-        return entete + "\nPas de Golden Area active (nouveau plus haut ou GA abandonnées).", []
+        attente = "un nouveau sommet puis une baisse" if s == 1 else "un nouveau creux puis une hausse"
+        return (entete + "\nGolden Area : <b>aucune active</b>\n\n"
+                f"➡️ <b>Rien à faire.</b> Attendre {attente} : une nouvelle zone sera annoncée."), []
     sc, sv = en_cours[-1]
     ga = sc.gas[int(sv["ga_active"].iloc[-1])]
-    sens_txt = "ACHAT" if s == 1 else "VENTE"
 
     # Plan de trade (méthode 1), comme le panneau de l'indicateur
     entree, stop = ga.bas_zone, ga.stop
@@ -85,16 +123,30 @@ def analyser(h4, d1, m15, m15_en_cours, maintenant):
     b_vu = min((depuis_h["bas"] if s == 1 else -depuis_h["haut"]).min(),
                (m15_depuis["bas"] if s == 1 else -m15_depuis["haut"]).min(), entree * s)
     objectif = (sc.prix_h * s + b_vu) / 2 * s
-    rr = (objectif - entree) * s / ((entree - stop) * s)
     points = [(zz_h4, DUREES["H4"]), (zigzag(d1, K_D1), DUREES["D1"])]
-    obstacle = premier_obstacle(points_connus(points, maintenant, s), entree * s, objectif * s,
-                                float(atr(h4).iloc[-1]))
-    extreme = "sommet" if s == 1 else "creux"
-    resume = (f"{entete}\n{sens_txt} {nom_ga(ga)} : zone {chiffre(ga.haut_zone)} – {chiffre(ga.bas_zone)} "
-              f"({extreme} H {chiffre(sc.prix_h)}, départ L {chiffre(ga.origine)})\n"
-              f"Entrée {chiffre(entree)} | SL {chiffre(stop)} | objectif {chiffre(objectif)} | {rr:.1f} R")
-    if obstacle is not None:
-        resume += f"\nObstacle {chiffre(obstacle * s)} : fermer 50 %"
+    connus = points_connus(points, maintenant, s)
+    atr_h4 = float(atr(h4).iloc[-1])
+
+    def obstacle_entre(e, o):
+        x = premier_obstacle(connus, e * s, o * s, atr_h4)
+        return None if x is None else x * s
+
+    if prix * s > ga.haut_zone * s:
+        position = "au-dessus de la zone" if s == 1 else "sous la zone"
+    elif prix * s >= ga.bas_zone * s:
+        position = "DANS la zone"
+    else:
+        position = "entre le 0,618 et le stop" if prix * s > stop * s else "au-delà du stop"
+    zone_txt = f"{nom_ga(ga)} de <b>{sens_txt}</b> : <b>{chiffre(ga.haut_zone)} – {chiffre(ga.bas_zone)}</b>"
+    risque = abs(entree - stop)
+    resume = (f"{entete}\nGolden Area : {zone_txt}\nLe prix est <b>{position}</b>.\n\n"
+              f"<b>Plan prévu (méthode 1 du cours)</b>\n"
+              f"Entrée : {chiffre(entree)} · Stop-loss : {chiffre(stop)} · Objectif : {chiffre(objectif)} "
+              f"({abs(objectif - entree) / risque:.1f} R)\n\n"
+              + ("➡️ <b>Que faire :</b> le prix est dans la zone : attendre le <b>signal M15</b> 🔔 "
+                 "avant d'entrer." if position == "DANS la zone" else
+                 "➡️ <b>Que faire :</b> attendre que le prix revienne dans la zone, puis le "
+                 "<b>signal M15</b> 🔔. Ne pas entrer avant."))
 
     evenements = []
     # 1. Le prix entre dans la GA (une des 2 dernières bougies M15 closes l'a touchée)
@@ -102,8 +154,14 @@ def analyser(h4, d1, m15, m15_en_cours, maintenant):
     touche = ((dernieres["bas"] if s == 1 else -dernieres["haut"]) <= ga.haut_zone * s).any()
     if touche and prix * s >= ga.niveau_786 * s:
         cle = f"zone_{s}_{chiffre(sc.prix_h)}_{nom_ga(ga)}"
-        evenements.append((cle, f"🟧 Le prix entre dans la Golden Area\n{resume}\n"
-                                f"Attendre un signal M15 avant d'entrer (cours)."))
+        evenements.append((cle,
+            f"🟧 <b>ZONE ATTEINTE — {NOM_ACTIF}</b>\n"
+            f"Le prix ({chiffre(prix)}) entre dans la {zone_txt}.\n"
+            f"Tendance H4 : {fleche}\n\n"
+            f"➡️ <b>Ne pas entrer tout de suite.</b> Attendre le message 🔔 SIGNAL "
+            f"(confirmation en M15).\n\n"
+            f"Pour info, le plan prévu : entrée {chiffre(entree)}, stop-loss {chiffre(stop)}, "
+            f"objectif {chiffre(objectif)}."))
 
     # 2. Signal d'entrée M15 dans la GA
     tout_m15 = pd.concat([m15, m15_en_cours], ignore_index=True)
@@ -115,14 +173,23 @@ def analyser(h4, d1, m15, m15_en_cours, maintenant):
         if maintenant - fin_bougie > FRAICHEUR_SIGNAL:
             continue
         g = sc.gas[sg.rang_ga]
+        e, sl = sg.prix_entree, sg.stop
         obj = (sg.prix_h + sg.prix_b) / 2
-        r = (obj - sg.prix_entree) * s / ((sg.prix_entree - sg.stop) * s)
+        r = abs(obj - e) / abs(e - sl)
+        obs = obstacle_entre(e, obj)
         cle = f"signal_{s}_{chiffre(sc.prix_h)}_{sg.rang_ga}_{fin_bougie:%Y%m%d%H%M}"
-        evenements.append((cle, f"🔔 SIGNAL {sens_txt} M15 ({sg.type}) dans {nom_ga(g)} H4\n"
-                                f"Bougie M15 close à {fin_bougie:%d/%m %H:%M} UTC\n"
-                                f"Entrée au marché ~{chiffre(sg.prix_entree)} | SL {chiffre(sg.stop)} | "
-                                f"objectif {chiffre(obj)} | {r:.1f} R\n"
-                                f"Compte démo. Un signal n'est pas une garantie."))
+        evenements.append((cle,
+            f"🔔 <b>SIGNAL {sens_de} — {NOM_ACTIF}</b>\n"
+            f"Confirmation M15 : {nom_signal(sg.type, s)}, bougie close à {heure(fin_bougie)}, "
+            f"dans la {nom_ga(g)} H4.\n\n"
+            f"<b>Ordre à passer (compte démo)</b>\n"
+            f"1. <b>{sens_txt}</b> au marché, vers <b>{chiffre(e)}</b>\n"
+            f"2. Stop-loss : <b>{chiffre(sl)}</b> (risque {abs(e - sl):.1f})\n"
+            f"3. Take-profit : <b>{chiffre(obj)}</b> ({r:.1f} R)\n"
+            f"Taille : celle qui fait perdre 2 % du compte si le stop est touché.\n\n"
+            f"<b>Ensuite (gestion du cours)</b>\n{bloc_gestion(s, e, sl, obj, obs, g.bas_zone)}\n\n"
+            f"⏱ Si le prix est déjà loin de {chiffre(e)} quand tu lis ce message, laisse passer.\n"
+            f"⚠️ Un signal n'est pas une garantie."))
     return resume, evenements
 
 
@@ -133,7 +200,7 @@ def envoyer(texte):
     if not (jeton and chat):
         print("(TELEGRAM_TOKEN / TELEGRAM_CHAT_ID absents : message non envoyé)")
         return False
-    donnees = urllib.parse.urlencode({"chat_id": chat, "text": texte}).encode()
+    donnees = urllib.parse.urlencode({"chat_id": chat, "text": texte, "parse_mode": "HTML"}).encode()
     with urllib.request.urlopen(f"https://api.telegram.org/bot{jeton}/sendMessage", donnees, timeout=30) as r:
         if r.status != 200:
             raise RuntimeError(f"Telegram a répondu {r.status}")
@@ -186,7 +253,7 @@ def main():
         return
     etat = lire_etat()
     if a.resume:
-        envoyer("📊 État actuel\n" + resume)
+        envoyer(resume)
     for cle, texte in evenements:
         if cle not in etat["envoyes"] and envoyer(texte):     # mémorisé seulement s'il est parti
             etat["envoyes"].append(cle)
