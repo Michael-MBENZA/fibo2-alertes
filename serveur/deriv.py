@@ -14,7 +14,7 @@ import pandas as pd
 
 ADRESSE = os.environ.get("DERIV_ADRESSE", "wss://api.derivws.com/trading/v1/options/ws/public")
 SYMBOLE_DERIV = "stpRNG"           # Step Index chez Deriv
-SECONDES = {"M15": 900, "H4": 14400, "D1": 86400}
+SECONDES = {"M15": 900, "H1": 3600, "H4": 14400, "D1": 86400}
 MAX_PAR_DEMANDE = 2000             # Deriv renvoie au plus 2000 bougies par demande
 
 

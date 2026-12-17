@@ -41,7 +41,11 @@ from fibo.tendance import BAISSE, HAUSSE, tendance_par_bougie  # noqa: E402
 from fibo.zigzag import K_PAR_UNITE, zigzag  # noqa: E402
 
 FICHIER_ETAT = Path(__file__).with_name("etat.json")
-NOMBRES = {"H4": 2500, "D1": 1000, "M15": 5000}
+NOMBRES = {"H4": 2500, "D1": 1000, "H1": 2000, "M15": 5000}
+# Unités de l'indicateur Fibo2_Zones : sensibilité k du ZigZag et durée d'une bougie
+K_INDICATEUR = {"W1": 1.5, "D1": 1.5, "H4": 2.0, "H1": 1.5, "M15": 1.5}
+DUREE = {**DUREES, "H1": pd.Timedelta(hours=1)}
+ANNONCER_NOUVELLE = ("W1", "D1", "H4")   # zones annoncées dès leur apparition ; H1 et M15 : à l'entrée du prix
 N_TENDANCE = 1
 K_D1 = 1.5
 FRAICHEUR_SIGNAL = pd.Timedelta(hours=2)   # un signal plus vieux n'est plus annoncé (retard de GitHub)
@@ -99,7 +103,7 @@ def analyser(h4, d1, m15, m15_en_cours, maintenant):
     entete = (f"📊 <b>{NOM_ACTIF} — état à {heure(maintenant)}</b>\n"
               f"Prix : <b>{chiffre(prix)}</b>\nTendance H4 : <b>{fleche}</b>")
     if tendance not in (HAUSSE, BAISSE):
-        return entete + "\n\n➡️ <b>Rien à faire.</b> Pas de tendance claire : attendre.", []
+        return entete + "\n\n➡️ <b>Rien à faire en H4.</b> Pas de tendance claire : attendre.", []
     s = 1 if tendance == HAUSSE else -1
     sens_txt = "ACHAT" if s == 1 else "VENTE"
     sens_de = "D'ACHAT" if s == 1 else "DE VENTE"
@@ -112,7 +116,7 @@ def analyser(h4, d1, m15, m15_en_cours, maintenant):
     if not en_cours:
         attente = "un nouveau sommet puis une baisse" if s == 1 else "un nouveau creux puis une hausse"
         return (entete + "\nGolden Area : <b>aucune active</b>\n\n"
-                f"➡️ <b>Rien à faire.</b> Attendre {attente} : une nouvelle zone sera annoncée."), []
+                f"➡️ <b>Rien à faire en H4.</b> Attendre {attente} : une nouvelle zone sera annoncée."), []
     sc, sv = en_cours[-1]
     ga = sc.gas[int(sv["ga_active"].iloc[-1])]
 
@@ -193,6 +197,65 @@ def analyser(h4, d1, m15, m15_en_cours, maintenant):
     return resume, evenements
 
 
+# ---------------------------------------------------------------- toutes les unités de l'indicateur
+def semaines(d1, maintenant):
+    """Bougies W1 closes (semaine du dimanche, comme MT5) construites avec les bougies D1."""
+    jour = d1["heure"].dt.normalize()
+    dimanche = jour - pd.to_timedelta((jour.dt.day_of_week + 1) % 7, unit="D")
+    w = d1.groupby(dimanche).agg(ouverture=("ouverture", "first"), haut=("haut", "max"), bas=("bas", "min"),
+                                 cloture=("cloture", "last"), n=("heure", "size"))
+    w = w[w["n"] == 7].drop(columns="n").rename_axis("heure").reset_index()
+    return w[w["heure"] + DUREE["W1"] <= maintenant].reset_index(drop=True)
+
+
+def zone_active(bougies, k):
+    """(tendance, scénario, GA active) ; scénario et GA valent None s'il n'y a pas de zone."""
+    zz = zigzag(bougies, k)
+    tendance = tendance_par_bougie(len(bougies), zz, N_TENDANCE).iloc[-1]
+    if tendance not in (HAUSSE, BAISSE):
+        return tendance, None, None
+    s = 1 if tendance == HAUSSE else -1
+    liste = [sc for sc in scenarios(zz) if sc.sens == s]
+    if not liste:
+        return tendance, None, None
+    sv = suivre_tous(liste[-1:], bougies)[0]
+    if sv.empty or sv["fin"].iloc[-1] != FIN_DONNEES or pd.isna(sv["ga_active"].iloc[-1]):
+        return tendance, None, None
+    return tendance, liste[-1], liste[-1].gas[int(sv["ga_active"].iloc[-1])]
+
+
+def toutes_les_zones(d, maintenant):
+    """Les zones de chaque unité, comme le tableau de l'indicateur : (texte, événements)."""
+    m15, ec = d["M15"], d["M15_en_cours"]
+    prix = float((ec if len(ec) else m15)["cloture"].iloc[-1])
+    recentes = pd.concat([m15.tail(2), ec], ignore_index=True)
+    series = {"W1": semaines(d["D1"], maintenant), **{u: d[u] for u in ("D1", "H4", "H1", "M15")}}
+    lignes, evenements = [], []
+    for unite, bougies in series.items():
+        tendance, sc, ga = zone_active(bougies, K_INDICATEUR[unite])
+        if ga is None:
+            lignes.append(f"• <b>{unite}</b> : {tendance}, pas de zone")
+            continue
+        s = sc.sens
+        sens_txt = "ACHAT" if s == 1 else "VENTE"
+        zone = f"{chiffre(ga.haut_zone)} – {chiffre(ga.bas_zone)}"
+        touche = ((recentes["bas"] if s == 1 else -recentes["haut"]) <= ga.haut_zone * s).any()
+        dedans = touche and prix * s >= ga.niveau_786 * s
+        lignes.append(f"• <b>{unite}</b> : {tendance}, {sens_txt} {nom_ga(ga)} <b>{zone}</b>"
+                      + (" ← zone atteinte" if dedans else ""))
+        cle = f"{unite}_{s}_{chiffre(sc.prix_h)}_{nom_ga(ga)}"
+        details = (f"{sens_txt} {nom_ga(ga)} : <b>{zone}</b>\nStop prévu : {chiffre(ga.stop)}\n"
+                   f"Prix actuel : {chiffre(prix)} ({heure(maintenant)})")
+        if dedans and unite != "H4":                      # H4 : message détaillé déjà fait par analyser()
+            evenements.append(("zone_" + cle, f"🟧 <b>LE PRIX ATTEINT LA GOLDEN AREA {unite} — {NOM_ACTIF}</b>\n{details}\n\n"
+                               "➡️ Attendre une confirmation avant d'entrer. "
+                               "Le signal 🔔 n'est calculé que pour les zones H4."))
+        elif not dedans and unite in ANNONCER_NOUVELLE:
+            evenements.append(("nouvelle_" + cle, f"🆕 <b>GOLDEN AREA {unite} — {NOM_ACTIF}</b>\n{details}\n\n"
+                               "➡️ Rien à faire pour l'instant : tu seras prévenu quand le prix y entrera."))
+    return "\n".join(lignes), evenements
+
+
 # ---------------------------------------------------------------- envoi et mémoire
 def envoyer(texte):
     jeton, chat = os.environ.get("TELEGRAM_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
@@ -245,6 +308,10 @@ def main():
         d = deriv.lire_tout(NOMBRES)
         maintenant = d["maintenant"]
     resume, evenements = analyser(d["H4"], d["D1"], d["M15"], d["M15_en_cours"], maintenant)
+    if not a.rejouer:                                     # les CSV du labo n'ont pas de H1
+        tableau, autres = toutes_les_zones(d, maintenant)
+        resume += "\n\n<b>Golden Areas par unité</b>\n" + tableau
+        evenements += autres
     print(f"[{maintenant:%Y-%m-%d %H:%M} UTC]\n{resume}")
 
     if a.rejouer:
