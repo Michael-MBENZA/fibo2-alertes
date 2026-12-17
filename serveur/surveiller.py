@@ -13,6 +13,7 @@ Il ne passe AUCUN ordre.
 Utilisation :
     python serveur/surveiller.py               # tour normal (Deriv + Telegram)
     python serveur/surveiller.py --resume      # envoie aussi l'état actuel (pour tester)
+    python serveur/surveiller.py --bilan       # envoie le bilan du journal (sinon : chaque dimanche soir)
     python serveur/surveiller.py --rejouer "2024-05-10 12:00"   # sur les CSV du labo, sans rien envoyer
 Variables d'environnement : TELEGRAM_TOKEN, TELEGRAM_CHAT_ID (secrets GitHub).
 Sans elles, le message est seulement affiché.
@@ -39,6 +40,8 @@ from fibo.indicateurs import atr  # noqa: E402
 from fibo.signaux import PreparationM15, signaux_du_scenario  # noqa: E402
 from fibo.tendance import BAISSE, HAUSSE, tendance_par_bougie  # noqa: E402
 from fibo.zigzag import K_PAR_UNITE, zigzag  # noqa: E402
+
+import journal as carnet  # noqa: E402
 
 FICHIER_ETAT = Path(__file__).with_name("etat.json")
 NOMBRES = {"H4": 2500, "D1": 1000, "H1": 2000, "M15": 5000}
@@ -224,12 +227,16 @@ def zone_active(bougies, k):
     return tendance, liste[-1], liste[-1].gas[int(sv["ga_active"].iloc[-1])]
 
 
+def series_par_unite(d, maintenant):
+    return {"W1": semaines(d["D1"], maintenant), **{u: d[u] for u in ("D1", "H4", "H1", "M15")}}
+
+
 def toutes_les_zones(d, maintenant):
     """Les zones de chaque unité, comme le tableau de l'indicateur : (texte, événements)."""
     m15, ec = d["M15"], d["M15_en_cours"]
     prix = float((ec if len(ec) else m15)["cloture"].iloc[-1])
     recentes = pd.concat([m15.tail(2), ec], ignore_index=True)
-    series = {"W1": semaines(d["D1"], maintenant), **{u: d[u] for u in ("D1", "H4", "H1", "M15")}}
+    series = series_par_unite(d, maintenant)
     lignes, evenements = [], []
     for unite, bougies in series.items():
         tendance, sc, ga = zone_active(bougies, K_INDICATEUR[unite])
@@ -297,6 +304,7 @@ def donnees_rejouees(quand):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--resume", action="store_true", help="envoyer aussi l'état actuel")
+    p.add_argument("--bilan", action="store_true", help="envoyer le bilan du journal")
     p.add_argument("--rejouer", help="instant passé (UTC) à rejouer sur les CSV du labo, sans envoi")
     a = p.parse_args()
 
@@ -325,6 +333,15 @@ def main():
         if cle not in etat["envoyes"] and envoyer(texte):     # mémorisé seulement s'il est parti
             etat["envoyes"].append(cle)
     ecrire_etat(etat)
+
+    # Journal : zones, clusters et signaux suivis jusqu'à leur résultat ; bilan le dimanche soir
+    journal = carnet.lire()
+    carnet.mettre_a_jour(journal, d, series_par_unite(d, maintenant), K_INDICATEUR, maintenant)
+    carnet.ecrire(journal)                                # enregistré même si l'envoi du bilan échoue
+    du = carnet.bilan_du(journal, maintenant)
+    if (a.bilan or du) and envoyer(carnet.bilan(journal, maintenant, NOM_ACTIF)) and du:
+        journal["dernier_bilan"] = du
+        carnet.ecrire(journal)
 
 
 if __name__ == "__main__":

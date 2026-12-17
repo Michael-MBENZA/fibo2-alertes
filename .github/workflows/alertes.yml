@@ -11,9 +11,13 @@ on:
         description: "Envoyer aussi l'état actuel sur Telegram"
         type: boolean
         default: true
+      bilan:
+        description: "Envoyer aussi le bilan du journal"
+        type: boolean
+        default: false
 
 permissions:
-  contents: write                # pour enregistrer serveur/etat.json (messages déjà envoyés)
+  contents: write                # pour enregistrer etat.json (messages envoyés) et journal.json (résultats)
 
 concurrency:
   group: alertes
@@ -35,13 +39,15 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python serveur/surveiller.py ${{ github.event.inputs.resume == 'true' && '--resume' || '' }}
-      - name: Garder en mémoire les messages envoyés
+        run: python serveur/surveiller.py ${{ github.event.inputs.resume == 'true' && '--resume' || '' }} ${{ github.event.inputs.bilan == 'true' && '--bilan' || '' }}
+      - name: Garder en mémoire les messages envoyés et le journal
+        if: always()               # même si un envoi Telegram a échoué
         run: |
-          if [ -n "$(git status --porcelain serveur/etat.json)" ]; then
+          if [ -n "$(git status --porcelain serveur/etat.json serveur/journal.json)" ]; then
             git config user.name "alertes-fibo2"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add serveur/etat.json
+            git add serveur/etat.json serveur/journal.json
             git commit -m "etat des alertes"
+            git pull --rebase
             git push
           fi
