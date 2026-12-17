@@ -8,6 +8,7 @@ Lancé toutes les 5 minutes par GitHub Actions (.github/workflows/alertes.yml) :
    - le prix entre dans la GA active (une fois par GA),
    - un signal d'entrée M15 apparaît dans la GA (divergence RSI + TDI, double creux,
      épaule-tête-épaule inversée), une fois par signal.
+Chaque alerte est suivie d'une image du graphique (graphique.py).
 Il ne passe AUCUN ordre.
 
 Utilisation :
@@ -25,6 +26,7 @@ import os
 import sys
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 
 import numpy as np
@@ -33,6 +35,7 @@ import pandas as pd
 RACINE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RACINE / "python"))
 
+from fibo.clusters import clusters, origines  # noqa: E402
 from fibo.confluences import points_connus, premier_obstacle  # noqa: E402
 from fibo.donnees import DUREES  # noqa: E402
 from fibo.fibonacci import FIN_DONNEES, scenarios, suivre_tous  # noqa: E402
@@ -97,8 +100,36 @@ def bloc_gestion(s, entree, stop, objectif, obstacle, n618):
 
 
 # ---------------------------------------------------------------- analyse
+def vue(unite, bougies, sc, ga, d, maintenant, signal=None):
+    """Tout ce qu'il faut pour dessiner le graphique d'une zone ; pour un signal : bougies M15 et plan du signal."""
+    s, m15, ec = sc.sens, d["M15"], d["M15_en_cours"]
+    t_h = bougies["heure"].iloc[sc.indice_h]
+    cote = "bas" if s == 1 else "haut"
+    avant = bougies.iloc[max(0, sc.indice_h - 400):sc.indice_h]
+    trouve = avant[(avant[cote] - ga.origine).abs() < 1e-6]
+    if signal is None:
+        depuis = [bougies.iloc[sc.indice_h:], m15[m15["heure"] >= t_h]]
+        b_vu = min([(x[cote] * s).min() for x in depuis if len(x)] + [ga.bas_zone * s])
+        entree, stop, objectif = ga.bas_zone, ga.stop, (sc.prix_h * s + b_vu) / 2 * s
+        affichee, t_signal = unite, None
+        montre = pd.concat([bougies, d.get(unite + "_en_cours")], ignore_index=True)
+    else:
+        entree, stop, objectif, t_signal = signal
+        affichee, montre = "M15", pd.concat([m15, ec], ignore_index=True)
+    hi, lo = ga.haut_zone * s, ga.bas_zone * s
+    bandes = [(a * s, z * s) for a, z, _ in clusters(sc.prix_h * s, origines(zigzag(bougies, K_INDICATEUR[unite]), sc), sc.atr)
+              if a <= hi and z >= lo]
+    return {"sens": s, "bougies": montre, "unite_affichee": affichee, "duree": DUREE[unite], "t_h": t_h, "h": sc.prix_h,
+            "t_l": trouve["heure"].iloc[-1] if len(trouve) else None, "l": ga.origine,
+            "haut_zone": ga.haut_zone, "bas_zone": ga.bas_zone, "entree": entree, "stop": stop, "objectif": objectif,
+            "clusters": bandes, "prix": float((ec if len(ec) else m15)["cloture"].iloc[-1]), "t_signal": t_signal,
+            "titre": f"{NOM_ACTIF} · {affichee} · {'ACHAT' if s == 1 else 'VENTE'}",
+            "sous_titre": f"Golden Area {unite} : {chiffre(ga.haut_zone)} – {chiffre(ga.bas_zone)}   |   {heure(maintenant)}"}
+
+
 def analyser(h4, d1, m15, m15_en_cours, maintenant):
-    """Renvoie (message « état actuel », liste d'événements (clé, message))."""
+    """Renvoie (message « état actuel », liste d'événements (clé, message, vue du graphique))."""
+    d = {"M15": m15, "M15_en_cours": m15_en_cours}
     zz_h4 = zigzag(h4, K_PAR_UNITE["H4"])
     tendance = tendance_par_bougie(len(h4), zz_h4, N_TENDANCE).iloc[-1]
     prix = float((m15_en_cours if len(m15_en_cours) else m15)["cloture"].iloc[-1])
@@ -168,7 +199,8 @@ def analyser(h4, d1, m15, m15_en_cours, maintenant):
             f"➡️ <b>Ne pas entrer tout de suite.</b> Attendre le message 🔔 SIGNAL "
             f"(confirmation en M15).\n\n"
             f"Pour info, le plan prévu : entrée {chiffre(entree)}, stop-loss {chiffre(stop)}, "
-            f"objectif {chiffre(objectif)}."))
+            f"objectif {chiffre(objectif)}.",
+            vue("H4", h4, sc, ga, d, maintenant)))
 
     # 2. Signal d'entrée M15 dans la GA
     tout_m15 = pd.concat([m15, m15_en_cours], ignore_index=True)
@@ -196,7 +228,8 @@ def analyser(h4, d1, m15, m15_en_cours, maintenant):
             f"Taille : celle qui fait perdre 2 % du compte si le stop est touché.\n\n"
             f"<b>Ensuite (gestion du cours)</b>\n{bloc_gestion(s, e, sl, obj, obs, g.bas_zone)}\n\n"
             f"⏱ Si le prix est déjà loin de {chiffre(e)} quand tu lis ce message, laisse passer.\n"
-            f"⚠️ Un signal n'est pas une garantie."))
+            f"⚠️ Un signal n'est pas une garantie.",
+            vue("H4", h4, sc, g, d, maintenant, (e, sl, obj, tout_m15["heure"].iloc[sg.indice_signal]))))
     return resume, evenements
 
 
@@ -232,18 +265,19 @@ def series_par_unite(d, maintenant):
 
 
 def toutes_les_zones(d, maintenant):
-    """Les zones de chaque unité, comme le tableau de l'indicateur : (texte, événements)."""
+    """Les zones de chaque unité, comme le tableau de l'indicateur : (texte, événements, vues par unité)."""
     m15, ec = d["M15"], d["M15_en_cours"]
     prix = float((ec if len(ec) else m15)["cloture"].iloc[-1])
     recentes = pd.concat([m15.tail(2), ec], ignore_index=True)
     series = series_par_unite(d, maintenant)
-    lignes, evenements = [], []
+    lignes, evenements, vues = [], [], {}
     for unite, bougies in series.items():
         tendance, sc, ga = zone_active(bougies, K_INDICATEUR[unite])
         if ga is None:
             lignes.append(f"• <b>{unite}</b> : {tendance}, pas de zone")
             continue
         s = sc.sens
+        vues[unite] = vue(unite, bougies, sc, ga, d, maintenant)
         sens_txt = "ACHAT" if s == 1 else "VENTE"
         zone = f"{chiffre(ga.haut_zone)} – {chiffre(ga.bas_zone)}"
         touche = ((recentes["bas"] if s == 1 else -recentes["haut"]) <= ga.haut_zone * s).any()
@@ -256,11 +290,11 @@ def toutes_les_zones(d, maintenant):
         if dedans and unite != "H4":                      # H4 : message détaillé déjà fait par analyser()
             evenements.append(("zone_" + cle, f"🟧 <b>LE PRIX ATTEINT LA GOLDEN AREA {unite} — {NOM_ACTIF}</b>\n{details}\n\n"
                                "➡️ Attendre une confirmation avant d'entrer. "
-                               "Le signal 🔔 n'est calculé que pour les zones H4."))
+                               "Le signal 🔔 n'est calculé que pour les zones H4.", vues[unite]))
         elif not dedans and unite in ANNONCER_NOUVELLE:
             evenements.append(("nouvelle_" + cle, f"🆕 <b>GOLDEN AREA {unite} — {NOM_ACTIF}</b>\n{details}\n\n"
-                               "➡️ Rien à faire pour l'instant : tu seras prévenu quand le prix y entrera."))
-    return "\n".join(lignes), evenements
+                               "➡️ Rien à faire pour l'instant : tu seras prévenu quand le prix y entrera.", vues[unite]))
+    return "\n".join(lignes), evenements, vues
 
 
 # ---------------------------------------------------------------- envoi et mémoire
@@ -275,6 +309,30 @@ def envoyer(texte):
         if r.status != 200:
             raise RuntimeError(f"Telegram a répondu {r.status}")
     return True
+
+
+def envoyer_image(v):
+    """Envoie le graphique après le message. Un échec est signalé mais ne bloque jamais les alertes."""
+    jeton, chat = os.environ.get("TELEGRAM_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
+    if v is None or not (jeton and chat):
+        return False
+    try:
+        import graphique
+        png = graphique.dessiner(v, DECALAGE)
+        lim = uuid.uuid4().hex
+        champs = {"chat_id": chat, "caption": f"{v['titre']} — photo au moment de l'alerte", "disable_notification": "true"}
+        corps = "".join(f'--{lim}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{x}\r\n' for k, x in champs.items())
+        corps += (f'--{lim}\r\nContent-Disposition: form-data; name="photo"; filename="graphique.png"\r\n'
+                  "Content-Type: image/png\r\n\r\n")
+        demande = urllib.request.Request(f"https://api.telegram.org/bot{jeton}/sendPhoto",
+                                         corps.encode() + png + f"\r\n--{lim}--\r\n".encode(),
+                                         {"Content-Type": f"multipart/form-data; boundary={lim}"})
+        with urllib.request.urlopen(demande, timeout=60) as r:
+            print(f"(image envoyée : {v['titre']}, {len(png) // 1024} Ko, réponse {r.status})")
+        return True
+    except Exception as e:                                # le message texte est déjà parti
+        print(f"(IMAGE NON ENVOYÉE : {type(e).__name__} {e})")
+        return False
 
 
 def lire_etat():
@@ -316,22 +374,26 @@ def main():
         d = deriv.lire_tout(NOMBRES)
         maintenant = d["maintenant"]
     resume, evenements = analyser(d["H4"], d["D1"], d["M15"], d["M15_en_cours"], maintenant)
+    vues = {}
     if not a.rejouer:                                     # les CSV du labo n'ont pas de H1
-        tableau, autres = toutes_les_zones(d, maintenant)
+        tableau, autres, vues = toutes_les_zones(d, maintenant)
         resume += "\n\n<b>Golden Areas par unité</b>\n" + tableau
         evenements += autres
     print(f"[{maintenant:%Y-%m-%d %H:%M} UTC]\n{resume}")
 
     if a.rejouer:
-        for cle, texte in evenements:
+        for cle, texte, _ in evenements:
             print(f"\n[{cle}]\n{texte}")
         return
     etat = lire_etat()
     if a.resume:
         envoyer(resume)
-    for cle, texte in evenements:
+        # une seule image : la zone H4, sinon la première unité qui a une zone
+        envoyer_image(next((vues[u] for u in ("H4", "H1", "M15", "D1", "W1") if u in vues), None))
+    for cle, texte, v in evenements:
         if cle not in etat["envoyes"] and envoyer(texte):     # mémorisé seulement s'il est parti
             etat["envoyes"].append(cle)
+            envoyer_image(v)
     ecrire_etat(etat)
 
     # Journal : zones, clusters et signaux suivis jusqu'à leur résultat ; bilan le dimanche soir
