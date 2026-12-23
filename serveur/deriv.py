@@ -46,7 +46,24 @@ def lire_bougies(ws, unite: str, nombre: int) -> pd.DataFrame:
         {"ouverture": float, "haut": float, "bas": float, "cloture": float}).reset_index(drop=True)
 
 
+TENTATIVES = 3                     # Deriv a parfois de courtes pannes (« internal server error »)
+PAUSE = 10                         # secondes entre deux tentatives
+
+
 def lire_tout(nombres: dict) -> dict:
+    """Comme _lire_tout, mais réessaie (nouvelle connexion) si Deriv répond par une
+    erreur ou si la connexion échoue. Après la dernière tentative, l'erreur remonte."""
+    for essai in range(1, TENTATIVES + 1):
+        try:
+            return _lire_tout(nombres)
+        except Exception as erreur:          # erreur Deriv, coupure réseau, délai dépassé
+            if essai == TENTATIVES:
+                raise
+            print(f"Tentative {essai}/{TENTATIVES} échouée ({erreur}) : nouvel essai dans {PAUSE} s")
+            time.sleep(PAUSE)
+
+
+def _lire_tout(nombres: dict) -> dict:
     """Plusieurs unités sur une seule connexion : bougies closes (clé « H4 »…)
     et bougie en cours à part (clé « H4_en_cours »…)."""
     import websocket  # paquet « websocket-client »
