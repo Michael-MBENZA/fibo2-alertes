@@ -9,6 +9,7 @@ Lancé toutes les 5 minutes par GitHub Actions (.github/workflows/alertes.yml) :
    - un signal d'entrée M15 apparaît dans la GA (divergence RSI + TDI, double creux,
      épaule-tête-épaule inversée), une fois par signal.
 Chaque alerte est suivie d'une image du graphique (graphique.py).
+Ensuite, forex.py surveille les 7 indicateurs du cours Forex (Step Index).
 Il ne passe AUCUN ordre.
 
 Utilisation :
@@ -394,6 +395,12 @@ def main():
         if cle not in etat["envoyes"] and envoyer(texte):     # mémorisé seulement s'il est parti
             etat["envoyes"].append(cle)
             envoyer_image(v)
+    # Indicateurs du cours Forex (Step Index) : une panne ne bloque jamais FIBO2.0
+    try:
+        import forex
+        forex.surveiller(etat, envoyer, envoyer_image, resume=a.resume)
+    except Exception as e:
+        print(f"(FOREX EN PANNE : {type(e).__name__} {e})")
     ecrire_etat(etat)
 
     # Journal : zones, clusters et signaux suivis jusqu'à leur résultat ; bilan le dimanche soir

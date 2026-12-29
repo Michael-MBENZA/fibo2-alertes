@@ -1,4 +1,4 @@
-# Alertes FIBO2.0 (Step Index) sur Telegram, toutes les 5 minutes (au mieux).
+# Alertes FIBO2.0 (Step Index) et indicateurs du cours Forex (Step Index) sur Telegram, toutes les 5 minutes (au mieux).
 # Ne passe aucun ordre : lit les prix publics de Deriv et envoie des messages.
 name: alertes
 
@@ -17,7 +17,7 @@ on:
         default: false
 
 permissions:
-  contents: write                # pour enregistrer etat.json (messages envoyés) et journal.json (résultats)
+  contents: write                # pour enregistrer etat.json (messages envoyés), journal.json (résultats) et historique/ (semaines)
 
 concurrency:
   group: alertes
@@ -43,10 +43,10 @@ jobs:
       - name: Garder en mémoire les messages envoyés et le journal
         if: always()               # même si un envoi Telegram a échoué
         run: |
-          if [ -n "$(git status --porcelain serveur/etat.json serveur/journal.json)" ]; then
+          if [ -n "$(git status --porcelain serveur/etat.json serveur/journal.json serveur/historique)" ]; then
             git config user.name "alertes-fibo2"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add serveur/etat.json serveur/journal.json
+            git add serveur/etat.json serveur/journal.json serveur/historique
             git commit -m "etat des alertes"
             git pull --rebase
             git push

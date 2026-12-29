@@ -51,6 +51,7 @@ def _etiquettes(ax, textes, x, y_min, y_max):
 def dessiner(v, decalage):
     """Renvoie l'image PNG (octets). `v` = dictionnaire préparé par surveiller.vue()."""
     s, b = v["sens"], v["bougies"].reset_index(drop=True)
+    dec = v.get("decimales", 1)                # chiffres après la virgule (EURUSD : 5)
     cote, oppose = ("bas", "haut") if s == 1 else ("haut", "bas")
     i_h = _position(b, v["t_h"], v["duree"], v["h"], oppose)
     i_l = None if v["t_l"] is None else _position(b, v["t_l"], v["duree"], v["l"], cote)
@@ -85,7 +86,7 @@ def dessiner(v, decalage):
         ax.add_patch(Rectangle((x1, milieu - demi), fin - x1, 2 * demi, fc=CLUSTER, ec="none", alpha=0.75, zorder=2))
     if v["clusters"]:
         milieu = sum(v["clusters"][0]) / 2
-        textes.append((milieu, f"CLUSTER {milieu:.1f}", CLUSTER))
+        textes.append((milieu, f"CLUSTER {milieu:.{dec}f}", CLUSTER))
     if i_l is not None and i_h is not None:
         if i_l >= debut:
             ax.plot([i_l, i_h], [v["l"], v["h"]], color=GRIS, ls=":", lw=1.8, zorder=3)
@@ -106,9 +107,9 @@ def dessiner(v, decalage):
     for p, nom, c in ((v["entree"], "ENTRÉE", VERT), (v["stop"], "STOP", ROUGE), (v["objectif"], "OBJECTIF", BLEU)):
         ax.plot([x1, fin], [p, p], color=c, lw=2.2, zorder=5.5, solid_capstyle="butt",
                 ls=(0, (4, 1.5)) if nom == "STOP" else "-")       # tirets : stop reconnaissable sans la couleur
-        textes.append((p, f"{nom} {p:.1f}", c))
+        textes.append((p, f"{nom} {p:.{dec}f}", c))
     ax.plot([n - 1, fin], [v["prix"]] * 2, color=TEXTE, lw=1.2, ls="--", zorder=5.6)
-    textes.append((v["prix"], f"PRIX {v['prix']:.1f}", TEXTE))
+    textes.append((v["prix"], f"PRIX {v['prix']:.{dec}f}", TEXTE))
     _etiquettes(ax, textes, fin, bas, haut)
 
     if v.get("t_signal") is not None:
