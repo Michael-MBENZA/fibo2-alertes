@@ -41,7 +41,8 @@
   "zone_H1_1_7390.6_GA1+2+3",
   "zone_M15_-1_7359.4_GA1",
   "zone_1_7390.6_GA1+2",
-  "nouvelle_H4_1_7390.6_GA1+2"
+  "nouvelle_H4_1_7390.6_GA1+2",
+  "zone_1_7390.6_GA3"
  ],
  "forex": [
   "forex_SR_Step_Index_202612290000_-1",
@@ -60,6 +61,8 @@
   "forex_MACD_Step_Index_202612301200_-1",
   "forex_SR_Step_Index_202612302000_1",
   "forex_SR_Step_Index_202612310400_-1",
-  "forex_TDI_Step_Index_202612310400_-1"
+  "forex_TDI_Step_Index_202612310400_-1",
+  "forex_SR_Step_Index_202612310800_-1",
+  "forex_DT_Step_Index_202612310800_-1"
  ]
 }
